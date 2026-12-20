@@ -16,7 +16,7 @@ import toast from 'react-hot-toast';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { supabase } from '../lib/supabase';
+import { supabase, fetchAllRows } from '../lib/supabase';
 import { serviceService } from '../lib/serviceService';
 import type { SalonService } from '../lib/serviceService';
 import Select, { components } from 'react-select';
@@ -504,14 +504,30 @@ export default function Customers() {
   const loadData = async () => {
     try {
       setIsLoading(true);
-      const [custData, srvData, stfRes, prodRes, statsData, visitsRes, allCustsRes] = await Promise.all([
+      const [custData, srvData, stfRes, prodRes, statsData, allVisitsData, allCustsData] = await Promise.all([
         customerService.getCustomers({ page, limit, search: debouncedSearch }),
         serviceService.getServices(),
         supabase.from('staff').select('*').eq('is_deleted', false),
         supabase.from('products').select('*').eq('is_deleted', false),
         customerService.getCustomerStats(),
-        supabase.from('customer_visits').select('customer_id, grand_total, visit_date, visit_services(service_name)').eq('is_deleted', false).order('visit_date', { ascending: false }).limit(5000),
-        supabase.from('customers').select('id, name, phone, amount_paid, payment_due, notes, dob, created_at').eq('is_deleted', false).order('created_at', { ascending: false }).limit(2000)
+        fetchAllRows((from, to) =>
+          supabase
+            .from('customer_visits')
+            .select('customer_id, grand_total, visit_date, visit_services(service_name)')
+            .eq('is_deleted', false)
+            .order('visit_date', { ascending: false })
+            .order('id', { ascending: false })
+            .range(from, to)
+        ),
+        fetchAllRows((from, to) =>
+          supabase
+            .from('customers')
+            .select('id, name, phone, amount_paid, payment_due, notes, dob, created_at')
+            .eq('is_deleted', false)
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false })
+            .range(from, to)
+        )
       ]);
       setCustomers(custData.data);
       setTotalCount(custData.count);
@@ -519,16 +535,13 @@ export default function Customers() {
       setServices(srvData);
       if (stfRes.data) setStaff(stfRes.data);
       if (prodRes.data) setProducts(prodRes.data);
-      if (visitsRes.data) setAllVisitsForChurn(visitsRes.data);
-      if (allCustsRes.data) {
-        // Map raw db columns to Customer type fields
-        const mapped = allCustsRes.data.map((c: any) => ({
-          ...c,
-          amountPaid: c.amount_paid,
-          createdAt: c.created_at,
-        })) as Customer[];
-        setAllCustomersForHealth(mapped);
-      }
+      setAllVisitsForChurn(allVisitsData);
+      const mapped = allCustsData.map((c: any) => ({
+        ...c,
+        amountPaid: c.amount_paid,
+        createdAt: c.created_at,
+      })) as Customer[];
+      setAllCustomersForHealth(mapped);
       setError(null);
     } catch (err: any) {
       setError(err.message || 'Failed to load data');
@@ -543,6 +556,7 @@ export default function Customers() {
     const channel = supabase
       .channel('customers-realtime')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'customers' }, loadData)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'customer_visits' }, loadData)
       .subscribe();
     return () => { supabase.removeChannel(channel); };
   }, [page, debouncedSearch]);

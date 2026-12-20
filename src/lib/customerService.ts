@@ -1,4 +1,4 @@
-import { supabase } from './supabase';
+import { supabase, fetchAllRows, filterActiveVisits, getVisitRevenue } from './supabase';
 import type { Customer } from '../types';
 
 export type CustomerInsert = Omit<Customer, 'id' | 'createdAt'>;
@@ -90,25 +90,18 @@ export const customerService = {
         .eq('is_deleted', false)
         .gte('created_at', startOfMonth.toISOString());
 
-      // 3. Lifetime Revenue & Avg Spend
-      // For highly scaled apps, we would use an RPC here. For now, fetching grand_totals
-      const { data: visitsRaw } = await supabase
-        .from('customer_visits')
-        .select('grand_total, service_total, product_total, discount_amount, customer:customer_id(is_deleted)')
-        .eq('is_deleted', false)
-        .limit(10000);
-        
-      const visits = (visitsRaw || []).filter((v: any) => !v.customer || !v.customer.is_deleted);
-        
-      const totalRevenue = visits.reduce((sum, v) => {
-        const gt = Number(v.grand_total);
-        if (!isNaN(gt) && gt > 0) return sum + gt;
-        const st = Number(v.service_total || 0);
-        const pt = Number(v.product_total || 0);
-        const disc = Number(v.discount_amount || 0);
-        const calc = Math.max(0, st + pt - disc);
-        return sum + (calc > 0 ? calc : (!isNaN(gt) ? gt : 0));
-      }, 0);
+      // 3. Lifetime Revenue & Avg Spend (paginate past PostgREST's 1,000-row cap and use canonical resolver)
+      const visitsRaw = await fetchAllRows((from, to) =>
+        supabase
+          .from('customer_visits')
+          .select('grand_total, service_total, product_total, discount_amount, customer:customer_id(is_deleted), visit_services(price), visit_products(price, quantity)')
+          .eq('is_deleted', false)
+          .order('id', { ascending: true })
+          .range(from, to)
+      );
+
+      const visits = filterActiveVisits(visitsRaw);
+      const totalRevenue = visits.reduce((sum, v) => sum + getVisitRevenue(v), 0);
       const avgSpend = (totalCustomers || 0) > 0 ? totalRevenue / totalCustomers! : 0;
 
       return {

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { supabase } from '../lib/supabase';
+import { supabase, fetchAllRows, filterActiveVisits, getVisitRevenue } from '../lib/supabase';
 import { 
   IndianRupee, 
   Users, 
@@ -41,22 +41,6 @@ const containerVariants: Variants = {
 const itemVariants: Variants = {
   hidden: { opacity: 0, y: 20 },
   show: { opacity: 1, y: 0, transition: { type: 'spring', stiffness: 300, damping: 24 } }
-};
-
-// Robust revenue resolver: fallback to service_total + product_total - discount_amount or line item sums if grand_total is 0/null
-const getVisitRevenue = (v: any): number => {
-  const gt = Number(v.grand_total);
-  if (!isNaN(gt) && gt > 0) return gt;
-  const st = Number(v.service_total || 0);
-  const pt = Number(v.product_total || 0);
-  const disc = Number(v.discount_amount || 0);
-  const calculated = Math.max(0, st + pt - disc);
-  if (calculated > 0) return calculated;
-  if (v.visit_services && Array.isArray(v.visit_services) && v.visit_services.length > 0) {
-    const svcsTotal = v.visit_services.reduce((s: number, item: any) => s + Number(item.price || 0), 0);
-    if (svcsTotal > 0) return Math.max(0, svcsTotal - disc);
-  }
-  return !isNaN(gt) ? Math.max(0, gt) : 0;
 };
 
 // Robust day matcher that handles UTC strings, ISO timestamps, and local dates
@@ -125,35 +109,63 @@ export default function Dashboard() {
     setLoading(true);
     try {
       const [
-        { data: visitsData },
-        { data: expensesData },
+        visitsData,
+        expensesData,
         { data: productsData },
-        { data: customersData },
-        { data: visitProductsData }
+        customersData,
+        visitProductsData
       ] = await Promise.all([
-        supabase.from('customer_visits').select('*, customer:customer_id(is_deleted), visit_services(*), visit_products(*)').eq('is_deleted', false).order('visit_date', { ascending: false }).limit(10000),
-        supabase.from('expenses').select('*').eq('is_deleted', false).order('date', { ascending: false }),
+        fetchAllRows((from, to) =>
+          supabase
+            .from('customer_visits')
+            .select('*, customer:customer_id(is_deleted), visit_services(*), visit_products(*)')
+            .eq('is_deleted', false)
+            .order('visit_date', { ascending: false })
+            .order('id', { ascending: false })
+            .range(from, to)
+        ),
+        fetchAllRows((from, to) =>
+          supabase
+            .from('expenses')
+            .select('*')
+            .eq('is_deleted', false)
+            .order('date', { ascending: false })
+            .order('id', { ascending: false })
+            .range(from, to)
+        ),
         supabase.from('products').select('*').eq('is_deleted', false),
-        supabase.from('customers').select('id, created_at, name, dob, phone').eq('is_deleted', false),
-        supabase.from('visit_products').select('*, visit:visit_id(visit_date)').limit(2000)
+        fetchAllRows((from, to) =>
+          supabase
+            .from('customers')
+            .select('id, created_at, name, dob, phone')
+            .eq('is_deleted', false)
+            .order('id', { ascending: true })
+            .range(from, to)
+        ),
+        fetchAllRows((from, to) =>
+          supabase
+            .from('visit_products')
+            .select('*, visit:visit_id(visit_date)')
+            .order('id', { ascending: true })
+            .range(from, to)
+        )
       ]);
 
-      const validVisits = (visitsData || []).filter((v: any) => !v.customer || !v.customer.is_deleted);
+      const validVisits = filterActiveVisits(visitsData);
       setVisits(validVisits);
-      setExpenses(expensesData || []);
+      setExpenses(expensesData);
       const prods = productsData || [];
       setProducts(prods);
-      setCustomers(customersData || []);
-      const vps = visitProductsData || [];
-      setVisitProducts(vps);
+      setCustomers(customersData);
+      setVisitProducts(visitProductsData);
 
       // Compute AI insights
-      setAiInsights(computeInsights(validVisits, expensesData || [], customersData || []));
+      setAiInsights(computeInsights(validVisits, expensesData, customersData));
 
       // Compute stock forecasts for each product
       const forecasts: Record<number, StockForecast> = {};
       prods.forEach((p: any) => {
-        forecasts[p.id] = computeDaysOfStock(p, vps);
+        forecasts[p.id] = computeDaysOfStock(p, visitProductsData);
       });
       setStockForecasts(forecasts);
 
