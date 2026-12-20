@@ -1,26 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { supabase } from '../lib/supabase';
+import { supabase, fetchAllRows, filterActiveVisits, getVisitRevenue } from '../lib/supabase';
 import { format, startOfMonth, endOfMonth, eachDayOfInterval, isSameDay, addMonths, subMonths, parseISO } from 'date-fns';
 import { ChevronLeft, ChevronRight, IndianRupee, Users, Package, CalendarCheck, Check, Loader2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 type CalendarFilter = 'all' | 'visits' | 'appointments';
-
-// Robust revenue resolver: fallback to service_total + product_total - discount_amount or line item sums if grand_total is 0/null
-const getVisitRevenue = (v: any): number => {
-  const gt = Number(v.grand_total);
-  if (!isNaN(gt) && gt > 0) return gt;
-  const st = Number(v.service_total || 0);
-  const pt = Number(v.product_total || 0);
-  const disc = Number(v.discount_amount || 0);
-  const calculated = Math.max(0, st + pt - disc);
-  if (calculated > 0) return calculated;
-  if (v.visit_services && Array.isArray(v.visit_services) && v.visit_services.length > 0) {
-    const svcsTotal = v.visit_services.reduce((s: number, item: any) => s + Number(item.price || 0), 0);
-    if (svcsTotal > 0) return Math.max(0, svcsTotal - disc);
-  }
-  return !isNaN(gt) ? Math.max(0, gt) : 0;
-};
 
 // Robust day matcher that handles UTC strings, ISO timestamps, and local dates
 const isVisitOnDay = (v: any, targetDay: Date): boolean => {
@@ -65,14 +49,27 @@ export default function CalendarView() {
   const [checkingIn, setCheckingIn] = useState<string | null>(null);
 
   const fetchAll = async () => {
-    const [vRes, aRes] = await Promise.all([
-      supabase.from('customer_visits').select(`
-        *, customer:customer_id(name, is_deleted), staff:staff_id(name), visit_services(*), visit_products(*)
-      `).eq('is_deleted', false).order('visit_date', { ascending: false }).limit(5000),
-      supabase.from('appointments').select('*, staff:staff_id(name), appointment_services(*)').eq('is_deleted', false).limit(5000),
+    const [visitsData, apptsData] = await Promise.all([
+      fetchAllRows((from, to) =>
+        supabase
+          .from('customer_visits')
+          .select('*, customer:customer_id(name, is_deleted), staff:staff_id(name), visit_services(*), visit_products(*)')
+          .eq('is_deleted', false)
+          .order('visit_date', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+      ),
+      fetchAllRows((from, to) =>
+        supabase
+          .from('appointments')
+          .select('*, staff:staff_id(name), appointment_services(*)')
+          .eq('is_deleted', false)
+          .order('id', { ascending: true })
+          .range(from, to)
+      ),
     ]);
-    if (vRes.data) setVisits(vRes.data.filter((v: any) => !v.customer || !v.customer.is_deleted));
-    if (aRes.data) setAppointments(aRes.data);
+    setVisits(filterActiveVisits(visitsData));
+    setAppointments(apptsData);
   };
 
   useEffect(() => {

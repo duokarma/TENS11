@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { supabase } from '../lib/supabase';
+import { supabase, fetchAllRows, filterActiveVisits, getVisitRevenue } from '../lib/supabase';
 import { PieChart as PieChartIcon, ArrowUpRight, ArrowDownRight, IndianRupee, Download, Package, Calendar, ChevronDown, ChevronUp, X as XIcon, Info } from 'lucide-react';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip as RechartsTooltip, Legend } from 'recharts';
 import { format, startOfMonth, endOfMonth, parseISO } from 'date-fns';
@@ -28,18 +28,12 @@ export default function Accounts() {
       const eDate = new Date(endDate);
       eDate.setHours(23, 59, 59, 999);
 
-      let visitQuery = supabase.from('customer_visits').select('grand_total, visit_date, customer:customer_id(is_deleted)').eq('is_deleted', false)
-        .gte('visit_date', sDate.toISOString()).lte('visit_date', eDate.toISOString());
-        
-      let expenseQuery = supabase.from('expenses').select('amount, category, date').eq('is_deleted', false)
-        .gte('date', sDate.toISOString()).lte('date', eDate.toISOString());
-
       // Products don't have date filtering for purchased/sold quantities, so we fetch all to show lifetime inventory impact
       let productQuery = supabase.from('products').select('name, purchase_price, selling_price, purchased_quantity, sold_quantity').eq('is_deleted', false);
 
       // Recent Transactions Queries
       let recentVisitsQuery = supabase.from('customer_visits')
-        .select('id, grand_total, visit_date, customer:customer_id(name, is_deleted)')
+        .select('id, grand_total, service_total, product_total, discount_amount, visit_date, customer:customer_id(name, is_deleted), visit_services(price), visit_products(price, quantity)')
         .eq('is_deleted', false)
         .gte('visit_date', sDate.toISOString()).lte('visit_date', eDate.toISOString())
         .order('visit_date', { ascending: false })
@@ -52,26 +46,43 @@ export default function Accounts() {
         .order('date', { ascending: false })
         .limit(10);
 
-      const [vRes, eRes, pRes, rvRes, reRes] = await Promise.all([
-        visitQuery,
-        expenseQuery,
+      const [visitsRaw, expensesData, pRes, rvRes, reRes] = await Promise.all([
+        fetchAllRows((from, to) =>
+          supabase
+            .from('customer_visits')
+            .select('grand_total, service_total, product_total, discount_amount, visit_date, customer:customer_id(name, is_deleted), visit_services(price), visit_products(price, quantity)')
+            .eq('is_deleted', false)
+            .gte('visit_date', sDate.toISOString())
+            .lte('visit_date', eDate.toISOString())
+            .order('visit_date', { ascending: false })
+            .order('id', { ascending: false })
+            .range(from, to)
+        ),
+        fetchAllRows((from, to) =>
+          supabase
+            .from('expenses')
+            .select('amount, category, date')
+            .eq('is_deleted', false)
+            .gte('date', sDate.toISOString())
+            .lte('date', eDate.toISOString())
+            .order('date', { ascending: false })
+            .order('id', { ascending: false })
+            .range(from, to)
+        ),
         productQuery,
         recentVisitsQuery,
         recentExpensesQuery
       ]);
 
-      if (vRes.data) {
-        const validVisits = vRes.data.filter((v: any) => !v.customer || !v.customer.is_deleted);
-        setVisits(validVisits);
-      }
-      if (eRes.data) setExpenses(eRes.data);
+      setVisits(filterActiveVisits(visitsRaw));
+      setExpenses(expensesData);
       if (pRes.data) setProducts(pRes.data);
 
-      const validRecentVisits = (rvRes.data || []).filter((v: any) => !v.customer || !v.customer.is_deleted);
+      const validRecentVisits = filterActiveVisits(rvRes.data || []);
       const incomes = validRecentVisits.map((v: any) => ({
         id: v.id,
         title: `Visit: ${v.customer?.name || 'Walk-in'}`,
-        amount: Number(v.grand_total) || 0,
+        amount: getVisitRevenue(v),
         type: 'income',
         date: new Date(v.visit_date)
       }));
@@ -113,7 +124,7 @@ export default function Accounts() {
   }, [startDate, endDate]);
 
   // Calculations
-  const totalRevenue = visits.reduce((sum, v) => sum + (Number(v.grand_total) || 0), 0);
+  const totalRevenue = visits.reduce((sum, v) => sum + getVisitRevenue(v), 0);
   const totalExpenses = expenses.reduce((sum, exp) => sum + (Number(exp.amount) || 0), 0);
   
   // Inventory Impact (Lifetime)
@@ -250,24 +261,42 @@ export default function Accounts() {
 
   const exportFinanceCSV = async () => {
     try {
-      const { data: allVisitsRaw } = await supabase.from('customer_visits').select('visit_date, grand_total, customer:customer_id(name, is_deleted)').eq('is_deleted', false);
-      const allVisits = (allVisitsRaw || []).filter((v: any) => !v.customer || !v.customer.is_deleted);
-      const { data: allExpenses } = await supabase.from('expenses').select('date, title, category, amount').eq('is_deleted', false);
-      const { data: allProducts } = await supabase.from('products').select('name, purchased_quantity, purchase_price, created_at');
+      const [allVisitsRaw, allExpenses, { data: allProducts }] = await Promise.all([
+        fetchAllRows((from, to) =>
+          supabase
+            .from('customer_visits')
+            .select('visit_date, grand_total, service_total, product_total, discount_amount, customer:customer_id(name, is_deleted), visit_services(price), visit_products(price, quantity)')
+            .eq('is_deleted', false)
+            .order('visit_date', { ascending: false })
+            .order('id', { ascending: false })
+            .range(from, to)
+        ),
+        fetchAllRows((from, to) =>
+          supabase
+            .from('expenses')
+            .select('date, title, category, amount')
+            .eq('is_deleted', false)
+            .order('date', { ascending: false })
+            .order('id', { ascending: false })
+            .range(from, to)
+        ),
+        supabase.from('products').select('name, purchased_quantity, purchase_price, created_at')
+      ]);
+      const allVisits = filterActiveVisits(allVisitsRaw);
 
-      if ((!allVisits || allVisits.length === 0) && (!allExpenses || allExpenses.length === 0) && (!allProducts || allProducts.length === 0)) {
+      if ((allVisits.length === 0) && (allExpenses.length === 0) && (!allProducts || allProducts.length === 0)) {
         toast.error('No financial data found.');
         return;
       }
 
       const headers = ['Date', 'Type', 'Description', 'Category/Customer', 'Amount'];
       
-      const incomes = (allVisits || []).map((v: any) => [
+      const incomes = allVisits.map((v: any) => [
         format(new Date(v.visit_date), 'yyyy-MM-dd HH:mm'),
         'Income',
         `"Visit - ${v.customer?.name || 'Walk-in'}"`,
         `"Services & Products"`,
-        v.grand_total || 0
+        getVisitRevenue(v)
       ]);
       
       const outgoings = (allExpenses || []).map((e: any) => [
@@ -333,7 +362,7 @@ export default function Accounts() {
                     {drawerVisitRows.map((v, i) => (
                       <div key={i} className="flex justify-between items-center py-2 border-b border-white/5">
                         <span className="text-sm text-white/80">{v.customer?.name || 'Walk-in'}</span>
-                        <span className="text-sm font-bold" style={{ color: '#D4AF37' }}>+₹{Number(v.grand_total || 0).toLocaleString()}</span>
+                        <span className="text-sm font-bold" style={{ color: '#D4AF37' }}>+₹{getVisitRevenue(v).toLocaleString()}</span>
                       </div>
                     ))}
                     {visits.length > 20 && <p className="text-xs text-white/30 italic text-center">...and {visits.length - 20} more visits</p>}

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { supabase } from '../lib/supabase';
+import { supabase, fetchAllRows } from '../lib/supabase';
 import { Plus, IndianRupee, Phone, Calendar as CalendarIcon, User, X, Briefcase, FileText, Edit2 } from 'lucide-react';
 import { format } from 'date-fns';
 import toast from 'react-hot-toast';
@@ -19,23 +19,33 @@ export default function Staff() {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const [staffRes, commissionsRes, visitsRes] = await Promise.all([
+      const [staffRes, commissionsData, visitsData] = await Promise.all([
         supabase.from('staff').select('*').eq('is_deleted', false),
-        supabase.from('staff_commissions').select('*').eq('is_deleted', false),
-        supabase.from('customer_visits').select('*, customers(name, is_deleted), visit_services(service_name, price)').eq('is_deleted', false)
+        fetchAllRows((from, to) =>
+          supabase
+            .from('staff_commissions')
+            .select('*')
+            .eq('is_deleted', false)
+            .order('id', { ascending: true })
+            .range(from, to)
+        ),
+        fetchAllRows((from, to) =>
+          supabase
+            .from('customer_visits')
+            .select('*, customers(name, is_deleted), visit_services(service_name, price)')
+            .eq('is_deleted', false)
+            .order('id', { ascending: true })
+            .range(from, to)
+        )
       ]);
 
       if (staffRes.data) setStaffList(staffRes.data);
-      if (visitsRes.data) {
-        const validVisits = visitsRes.data.filter((v: any) => !v.customers || !v.customers.is_deleted);
-        setVisits(validVisits);
-        
-        if (commissionsRes.data) {
-          const validVisitIds = new Set(validVisits.map((v: any) => v.id));
-          const validCommissions = commissionsRes.data.filter((c: any) => validVisitIds.has(c.visit_id));
-          setCommissions(validCommissions);
-        }
-      }
+      const validVisits = visitsData.filter((v: any) => !v.customers || !v.customers.is_deleted);
+      setVisits(validVisits);
+
+      const validVisitIds = new Set(validVisits.map((v: any) => v.id));
+      const validCommissions = commissionsData.filter((c: any) => validVisitIds.has(c.visit_id));
+      setCommissions(validCommissions);
     } catch (err) {
       console.error('Error fetching data:', err);
     } finally {

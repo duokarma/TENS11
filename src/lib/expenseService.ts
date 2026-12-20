@@ -1,4 +1,4 @@
-import { supabase } from './supabase';
+import { supabase, fetchAllRows } from './supabase';
 import { isToday, isSameMonth, isSameYear, startOfDay, endOfDay, startOfMonth, endOfMonth, startOfYear, endOfYear } from 'date-fns';
 
 export const expenseService = {
@@ -38,32 +38,44 @@ export const expenseService = {
     // Or do 4 separate aggregated queries. Let's do 4 separate queries with `.select('amount')`
     const now = new Date();
 
-    const [todayRes, monthRes, yearRes] = await Promise.all([
-      supabase.from('expenses')
-        .select('amount')
-        .eq('is_deleted', false)
-        .gte('date', startOfDay(now).toISOString())
-        .lte('date', endOfDay(now).toISOString()),
-      supabase.from('expenses')
-        .select('amount, category')
-        .eq('is_deleted', false)
-        .gte('date', startOfMonth(now).toISOString())
-        .lte('date', endOfMonth(now).toISOString()),
-      supabase.from('expenses')
-        .select('amount')
-        .eq('is_deleted', false)
-        .gte('date', startOfYear(now).toISOString())
-        .lte('date', endOfYear(now).toISOString())
+    const [todayRows, monthRows, yearRows] = await Promise.all([
+      fetchAllRows((from, to) =>
+        supabase.from('expenses')
+          .select('amount')
+          .eq('is_deleted', false)
+          .gte('date', startOfDay(now).toISOString())
+          .lte('date', endOfDay(now).toISOString())
+          .order('id', { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllRows((from, to) =>
+        supabase.from('expenses')
+          .select('amount, category')
+          .eq('is_deleted', false)
+          .gte('date', startOfMonth(now).toISOString())
+          .lte('date', endOfMonth(now).toISOString())
+          .order('id', { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllRows((from, to) =>
+        supabase.from('expenses')
+          .select('amount')
+          .eq('is_deleted', false)
+          .gte('date', startOfYear(now).toISOString())
+          .lte('date', endOfYear(now).toISOString())
+          .order('id', { ascending: true })
+          .range(from, to)
+      )
     ]);
 
-    const todayExpenses = (todayRes.data || []).reduce((sum, e) => sum + Number(e.amount), 0);
-    const monthExpenses = (monthRes.data || []).reduce((sum, e) => sum + Number(e.amount), 0);
-    const yearExpenses = (yearRes.data || []).reduce((sum, e) => sum + Number(e.amount), 0);
+    const todayExpenses = todayRows.reduce((sum, e) => sum + Number(e.amount), 0);
+    const monthExpenses = monthRows.reduce((sum, e) => sum + Number(e.amount), 0);
+    const yearExpenses = yearRows.reduce((sum, e) => sum + Number(e.amount), 0);
     const pendingPayments = 0;
 
     // Monthly category breakdown
     const categoryBreakdown: Record<string, number> = {};
-    (monthRes.data || []).forEach(e => {
+    monthRows.forEach(e => {
       if (!categoryBreakdown[e.category]) categoryBreakdown[e.category] = 0;
       categoryBreakdown[e.category] += Number(e.amount);
     });

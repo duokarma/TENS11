@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { format, subMonths } from 'date-fns';
-import { supabase } from './supabase';
+import { supabase, fetchAllRows, filterActiveVisits } from './supabase';
 
 // ─── SALON MASTER TAX CONSTANTS ──────────────────────────────────────────────
 export const SALON_INFO = {
@@ -288,50 +288,60 @@ export async function fetchInvoicesForPeriod(options: {
   startDate?: string; // 'YYYY-MM-DD'
   endDate?: string; // 'YYYY-MM-DD'
 }): Promise<any[]> {
-  let query = supabase
-    .from('customer_visits')
-    .select(`
-      id,
-      visit_date,
-      created_at,
-      service_total,
-      product_total,
-      original_total,
-      grand_total,
-      discount_amount,
-      payment_method,
-      is_deleted,
-      customer:customer_id (id, name, phone, is_deleted),
-      visit_services (id, service_name, price),
-      visit_products (id, product_name, quantity, price)
-    `)
-    .eq('is_deleted', false)
-    .order('visit_date', { ascending: true });
+  let startIso: string | null = null;
+  let endIso: string | null = null;
+  let useLtEnd = false;
 
   if (options.month && options.month !== 'all') {
     const [y, m] = options.month.split('-').map(Number);
-    const start = new Date(y, m - 1, 1);
-    const end = new Date(y, m, 1);
-    query = query
-      .gte('visit_date', start.toISOString())
-      .lt('visit_date', end.toISOString());
+    startIso = new Date(y, m - 1, 1).toISOString();
+    endIso = new Date(y, m, 1).toISOString();
+    useLtEnd = true;
   } else if (options.startDate && options.endDate) {
     const s = new Date(options.startDate);
     s.setHours(0, 0, 0, 0);
     const e = new Date(options.endDate);
     e.setHours(23, 59, 59, 999);
-    query = query
-      .gte('visit_date', s.toISOString())
-      .lte('visit_date', e.toISOString());
+    startIso = s.toISOString();
+    endIso = e.toISOString();
   }
 
-  const { data, error } = await query;
-  if (error) {
+  try {
+    const data = await fetchAllRows((from, to) => {
+      let query = supabase
+        .from('customer_visits')
+        .select(`
+          id,
+          visit_date,
+          created_at,
+          service_total,
+          product_total,
+          original_total,
+          grand_total,
+          discount_amount,
+          payment_method,
+          is_deleted,
+          customer:customer_id (id, name, phone, is_deleted),
+          visit_services (id, service_name, price),
+          visit_products (id, product_name, quantity, price)
+        `)
+        .eq('is_deleted', false)
+        .order('visit_date', { ascending: true })
+        .order('id', { ascending: true });
+
+      if (startIso && endIso) {
+        query = query.gte('visit_date', startIso);
+        query = useLtEnd ? query.lt('visit_date', endIso) : query.lte('visit_date', endIso);
+      }
+
+      return query.range(from, to);
+    });
+
+    return filterActiveVisits(data);
+  } catch (error) {
     console.error('Error fetching invoices from Supabase:', error);
     throw error;
   }
-
-  return (data || []).filter((v: any) => !v.customer || !v.customer.is_deleted);
 }
 
 // ─── 2. PROCESS INVOICES WITH LINE-ITEM GST RATE AUDIT ───────────────────────
